@@ -6,6 +6,7 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from support_agent.guardrails import clip, untrusted
 from support_agent.models import KnowledgeHit, Lesson, Order, TicketContext
 
 
@@ -20,16 +21,21 @@ def conversation(ticket: TicketContext) -> str:
     for m in ticket.conversation:
         attach = " [attachment]" if m.has_attachment else ""
         lines.append(
-            f"[{m.created_at:%Y-%m-%d %H:%M}] {m.role.upper()} ({m.author}){attach}:\n{m.text}"
+            f"[{m.created_at:%Y-%m-%d %H:%M}] {m.role.upper()} ({m.author}){attach}:\n"
+            f"{clip(m.text, 3000)}"
         )
-    return "\n\n".join(lines)
+    return untrusted("conversation", "\n\n".join(lines))
 
 
 def internal_notes(ticket: TicketContext) -> str:
     if not ticket.internal_notes:
         return "No internal notes."
-    return "\n".join(
-        f"[{n.created_at:%Y-%m-%d}] {n.author}: {n.text}" for n in ticket.internal_notes
+    return untrusted(
+        "internal_notes",
+        "\n".join(
+            f"[{n.created_at:%Y-%m-%d}] {n.author}: {clip(n.text, 2000)}"
+            for n in ticket.internal_notes
+        ),
     )
 
 
@@ -48,7 +54,7 @@ def hits(title: str, items: list[KnowledgeHit]) -> str:
         f"- [{h.category or 'general'}] {h.title or ''} (match {h.similarity:.2f})\n{h.content}"
         for h in items
     )
-    return f"{title}:\n{body}"
+    return f"{title}:\n{untrusted('retrieved', body)}"
 
 
 def lessons(items: list[Lesson]) -> str:
@@ -69,6 +75,8 @@ def ticket_header(ticket: TicketContext, timezone: str) -> str:
         f"Ticket: {ticket.ticket_id} | Channel: {ticket.channel} | Status: {ticket.status}\n"
         f"Subject: {ticket.subject}\n"
         f"Customer: {ticket.customer_name}\n\n"
-        f"LATEST CUSTOMER MESSAGE:\n{latest.text if latest else '(none)'}\n"
+        "LATEST CUSTOMER MESSAGE:\n"
+        + untrusted("customer", clip(latest.text) if latest else "(none)")
+        + "\n"
         f"Latest message has images: {bool(latest and latest.image_urls)}\n"
     )

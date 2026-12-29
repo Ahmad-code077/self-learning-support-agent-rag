@@ -83,6 +83,15 @@ class Helpdesk(BaseModel):
     )
 
 
+class Safety(BaseModel):
+    allowed_link_domains: list[str] = Field(default_factory=lambda: ["fedex.com"])
+    escalate_on_injection: bool = True
+    max_concurrent_tickets: int = 4
+    webhook_requests_per_minute: int = 120
+    webhook_max_body_bytes: int = 256_000
+    helpdesk_requests_per_20s: int = 60
+
+
 class Retrieval(BaseModel):
     sop_k: int = 4
     kb_k: int = 4
@@ -105,6 +114,7 @@ class Learning(BaseModel):
 class AppConfig(BaseModel):
     brand: Brand = Field(default_factory=Brand)
     helpdesk: Helpdesk = Field(default_factory=Helpdesk)
+    safety: Safety = Field(default_factory=Safety)
     models: Models = Field(default_factory=Models)
     retrieval: Retrieval = Field(default_factory=Retrieval)
     thresholds: Thresholds = Field(default_factory=Thresholds)

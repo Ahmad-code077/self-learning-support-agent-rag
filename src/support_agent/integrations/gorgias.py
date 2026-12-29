@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from support_agent.config import Helpdesk, Secrets, require
-from support_agent.integrations.http import new_client, request_json
+from support_agent.integrations.http import RateLimiter, new_client, request_json
 from support_agent.models import InternalNote, Message, TicketContext
 
 SERVICE = "gorgias"
@@ -44,12 +44,17 @@ def customer_image_urls(body_html: str) -> list[str]:
 
 class GorgiasClient:
     def __init__(
-        self, secrets: Secrets, helpdesk: Helpdesk, client: httpx.AsyncClient | None = None
+        self,
+        secrets: Secrets,
+        helpdesk: Helpdesk,
+        client: httpx.AsyncClient | None = None,
+        requests_per_20s: int = 60,
     ) -> None:
         domain = require(secrets.gorgias_domain, "GORGIAS_DOMAIN")
         self.base_url = f"https://{domain}.gorgias.com/api"
         self.ticket_url = f"https://{domain}.gorgias.com/app/ticket/{{ticket_id}}"
         self.helpdesk = helpdesk
+        self._limiter = RateLimiter(requests_per_20s, 20.0)
         self._client = client or new_client(
             auth=(
                 require(secrets.gorgias_email, "GORGIAS_EMAIL"),
@@ -60,10 +65,13 @@ class GorgiasClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def get_ticket_raw(self, ticket_id: int) -> dict[str, Any]:
-        data: dict[str, Any] = await request_json(
-            self._client, SERVICE, "GET", f"{self.base_url}/tickets/{ticket_id}"
+    async def _request(self, method: str, url: str, **kwargs: Any) -> Any:
+        return await request_json(
+            self._client, SERVICE, method, url, limiter=self._limiter, **kwargs
         )
+
+    async def get_ticket_raw(self, ticket_id: int) -> dict[str, Any]:
+        data: dict[str, Any] = await self._request("GET", f"{self.base_url}/tickets/{ticket_id}")
         return data
 
     async def iter_tickets(self, view_id: int | None = None) -> AsyncIterator[dict[str, Any]]:
@@ -75,9 +83,7 @@ class GorgiasClient:
                 params["view_id"] = view_id
             if cursor:
                 params["cursor"] = cursor
-            data = await request_json(
-                self._client, SERVICE, "GET", f"{self.base_url}/tickets", params=params
-            )
+            data = await self._request("GET", f"{self.base_url}/tickets", params=params)
             for item in data.get("data", []):
                 yield item
             cursor = (data.get("meta") or {}).get("next_cursor")
@@ -86,9 +92,7 @@ class GorgiasClient:
 
     async def latest_customer_message_time(self, ticket_id: int) -> datetime | None:
         """Fresh read used to detect a new customer message that arrived mid-run."""
-        data = await request_json(
-            self._client,
-            SERVICE,
+        data = await self._request(
             "GET",
             f"{self.base_url}/messages",
             params={"ticket_id": ticket_id, "limit": 30, "order_by": "created_datetime:desc"},
@@ -117,9 +121,7 @@ class GorgiasClient:
         }
         if self.helpdesk.agent_user_id:
             payload["sender"] = {"id": self.helpdesk.agent_user_id}
-        result: dict[str, Any] = await request_json(
-            self._client,
-            SERVICE,
+        result: dict[str, Any] = await self._request(
             "POST",
             f"{self.base_url}/tickets/{ticket.ticket_id}/messages",
             json=payload,
@@ -136,9 +138,7 @@ class GorgiasClient:
         }
         if self.helpdesk.agent_user_id:
             payload["sender"] = {"id": self.helpdesk.agent_user_id}
-        result: dict[str, Any] = await request_json(
-            self._client,
-            SERVICE,
+        result: dict[str, Any] = await self._request(
             "POST",
             f"{self.base_url}/tickets/{ticket_id}/messages",
             json=payload,
@@ -147,9 +147,7 @@ class GorgiasClient:
 
     async def add_tags(self, ticket_id: int, tags: list[str]) -> None:
         if tags:
-            await request_json(
-                self._client,
-                SERVICE,
+            await self._request(
                 "POST",
                 f"{self.base_url}/tickets/{ticket_id}/tags",
                 json={"names": tags},
@@ -162,9 +160,7 @@ class GorgiasClient:
             params: dict[str, Any] = {"limit": 100}
             if cursor:
                 params["cursor"] = cursor
-            data = await request_json(
-                self._client, SERVICE, "GET", f"{self.base_url}/tags", params=params
-            )
+            data = await self._request("GET", f"{self.base_url}/tags", params=params)
             names += [t["name"] for t in data.get("data", []) if t.get("name")]
             cursor = (data.get("meta") or {}).get("next_cursor")
             if not cursor:

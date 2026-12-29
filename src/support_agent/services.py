@@ -57,7 +57,11 @@ async def build_services(settings: Settings) -> AsyncIterator[Services]:
         settings=settings,
         llm=LLM(s, settings.app.models),
         store=store,
-        gorgias=GorgiasClient(s, settings.app.helpdesk),
+        gorgias=GorgiasClient(
+            s,
+            settings.app.helpdesk,
+            requests_per_20s=settings.app.safety.helpdesk_requests_per_20s,
+        ),
         shopify=_optional("shopify", lambda: ShopifyClient(s)),
         fedex=_optional("fedex", lambda: FedExClient(s)),
         floship=_optional("floship", lambda: FloshipClient(s)),

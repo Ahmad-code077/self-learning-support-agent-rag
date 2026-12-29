@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from support_agent.guardrails import untrusted
 from support_agent.logging import get_logger
 from support_agent.models import LessonCheck, Message
 from support_agent.privacy import mask_pii
@@ -65,9 +66,12 @@ async def _learn_one(
         model=app.models.lesson_checker,
         instructions=load_prompt("lesson_checker", app.brand),
         user=(
-            f"CUSTOMER MESSAGE:\n{mask_pii(draft['customer_message'])}\n\n"
-            f"AI DRAFT:\n{mask_pii(draft['draft_reply'])}\n\n"
-            f"REPLY THE AGENT SENT:\n{mask_pii(human)}"
+            "CUSTOMER MESSAGE:\n"
+            + untrusted("customer", mask_pii(draft["customer_message"]))
+            + "\n\nAI DRAFT:\n"
+            + untrusted("ai_draft", mask_pii(draft["draft_reply"]))
+            + "\n\nREPLY THE AGENT SENT:\n"
+            + untrusted("agent_reply", mask_pii(human))
         ),
         schema=LessonCheck,
     )

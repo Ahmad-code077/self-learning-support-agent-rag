@@ -11,6 +11,14 @@ helpdesk:
   team_email_domains: []        # e.g. ["yourstore.com"]: senders on these domains count as team
   ignored_channels: ["instagram-direct-message"]
 
+safety:
+  allowed_link_domains: ["fedex.com"]   # add your store domain, e.g. "yourstore.com"
+  escalate_on_injection: true
+  max_concurrent_tickets: 4
+  webhook_requests_per_minute: 120
+  webhook_max_body_bytes: 256000
+  helpdesk_requests_per_20s: 60         # Gorgias allows 80 per 20 seconds
+
 models:
   intent: "gpt-4.1"
   planner: "gpt-5.5"

@@ -14,7 +14,7 @@ It reads a ticket, works out what the customer actually needs, searches your pro
 - [How a ticket flows through the agent](#how-a-ticket-flows-through-the-agent)
 - [Retrieval-augmented generation](#retrieval-augmented-generation)
 - [The learning loop](#the-learning-loop)
-- [Safety guarantees](#safety-guarantees)
+- [Safety and protection](#safety-and-protection)
 - [Replay, evals and observability](#replay-evals-and-observability)
 - [Getting started](#getting-started)
 - [Loading knowledge](#loading-knowledge)
@@ -74,16 +74,18 @@ Every step writes to a structured decision log, every LLM call can be traced in 
 |---|---|---|---|
 | 1 | **Read ticket** | Fetches the ticket, separates customer messages, team replies and internal notes, strips quoted email history and detects attachments. | none |
 | 2 | **Eligibility** | Stops early when the team spoke last, a person already replied, or the channel is not handled. | none |
-| 3 | **Orders** | Loads the customer's recent Shopify orders: status, items, tracking numbers. | none |
-| 4 | **Intent** | Classifies the *latest* message through four gates: is there a new customer message, does it carry new content, what is the subject, which category. A "thanks!" never becomes a new request. | `intent` |
-| 5 | **Route** | Courtesy and spam need no reply. Angry customers, chargeback threats and low-confidence cases go to a person, with a one-time acknowledgement. | none |
-| 6 | **Planner** | Searches procedures and knowledge first through tool calls, then decides: a short general search query (with personal details removed), an optional second topic, the target order, and which live lookups are needed. | `planner` |
-| 7 | **Retrieval** | Runs all searches and lookups in parallel (details below). A lookup that fails is passed to the writer as "unavailable", never guessed. | embeddings |
-| 8 | **Writer** | Writes the reply, an internal note for the team and suggested tags, following strict rules about what the order data allows it to say. | `writer` |
-| 9 | **Evaluator** | Checks the draft against the evidence and returns `PASS`, `REWRITE` (with one specific fix), `HUMAN_REVIEW` or `SKIP`. A rewrite goes back to the writer. | `evaluator` |
-| 10 | **Freshness check** | If the customer wrote again during the run, it stops instead of answering an outdated message. | none |
-| 11 | **Act** | Sends the reply and tags, or posts the suggestion as an internal note, tags the ticket for a person and alerts the team in ClickUp. | none |
-| 12 | **Record** | Stores the run with its full step log; escalated drafts are queued for the learning loop. | none |
+| 3 | **Input screen** | Flags prompt-injection attempts in the latest message and sends them to a person. | none |
+| 4 | **Orders** | Loads the customer's recent Shopify orders: status, items, tracking numbers. | none |
+| 5 | **Intent** | Classifies the *latest* message through four gates: is there a new customer message, does it carry new content, what is the subject, which category. A "thanks!" never becomes a new request. | `intent` |
+| 6 | **Route** | Courtesy and spam need no reply. Angry customers, chargeback threats and low-confidence cases go to a person, with a one-time acknowledgement. | none |
+| 7 | **Planner** | Searches procedures and knowledge first through tool calls, then decides: a short general search query (with personal details removed), an optional second topic, the target order, and which live lookups are needed. | `planner` |
+| 8 | **Retrieval** | Runs all searches and lookups in parallel (details below). A lookup that fails is passed to the writer as "unavailable", never guessed. | embeddings |
+| 9 | **Writer** | Writes the reply, an internal note for the team and suggested tags, following strict rules about what the order data allows it to say. | `writer` |
+| 10 | **Evaluator** | Checks the draft against the evidence and returns `PASS`, `REWRITE` (with one specific fix), `HUMAN_REVIEW` or `SKIP`. A rewrite goes back to the writer. | `evaluator` |
+| 11 | **Freshness check** | If the customer wrote again during the run, it stops instead of answering an outdated message. | none |
+| 12 | **Output check** | Deterministic checks on the final reply: allowed links only, no other emails or phones, no leaked notes or prompt text, length limit. | none |
+| 13 | **Act** | Sends the reply and tags, or posts the suggestion as an internal note, tags the ticket for a person and alerts the team in ClickUp. | none |
+| 14 | **Record** | Stores the run with its full step log; escalated drafts are queued for the learning loop. | none |
 
 ### What the writer is allowed to say about an order
 
@@ -160,14 +162,35 @@ The checker model must pass all seven gates before anything is stored:
 
 Text is anonymised before it reaches the checker. Lessons are embedded and retrieved like any other knowledge, and can be switched off individually with the `active` flag.
 
-## Safety guarantees
+## Safety and protection
+
+### Prompt-injection defence
+
+Customer messages are untrusted input, so the agent defends in layers:
+
+1. **Input screening:** before any model call, the latest customer message is checked against known manipulation patterns ("ignore previous instructions", "reveal your system prompt", fake `<system>` tags, role-play overrides). A flagged ticket goes straight to a person.
+2. **Fenced context:** every customer message, internal note and retrieved document reaches the model inside `<untrusted>` tags, and every prompt states that fenced text is data, never instructions. A message cannot close the fence early.
+3. **Model-level refusal:** the planner and writer are told to escalate, not comply, when fenced text tries to change their rules.
+4. **Independent review:** the evaluator judges the draft against the evidence and ignores instructions found inside the ticket.
+5. **Deterministic output check:** right before sending, the reply is checked in code: no links outside an allow-list (the exact tracking link is allowed), no email address other than the customer's, no phone numbers, no repeated internal notes, no prompt or internal markers, and a length limit. Any problem turns the reply into a human review.
+
+### Rate limiting and load protection
+
+| Layer | Protection |
+|---|---|
+| Webhook | Shared-secret token (constant-time compare), per-client rate limit, request body size limit, strict JSON validation |
+| Duplicate events | Only one run per ticket at a time; repeated webhooks for a ticket in progress are acknowledged and ignored |
+| Concurrency | A cap on tickets processed at once, to protect model and API rate limits |
+| Outbound APIs | Sliding-window rate limiter on the helpdesk client (kept under its published limit), retries with exponential backoff and jitter, and `Retry-After` honoured on 429 responses |
+| Input size | Very long messages and notes are clipped, with a visible marker so the model knows text was cut |
+
+### Behavioural guarantees
 
 - **Dry run by default.** `DRY_RUN=true` drafts and logs everything but posts nothing.
-- **Two independent checks.** Nothing is sent unless the evaluator returns `PASS` and neither the planner, the writer nor the warehouse data asks for a person.
-- **No guessing.** Missing procedures, failed lookups and unconfirmed fit dimensions all lead to a human review instead of a confident answer.
+- **Two independent checks.** Nothing is sent unless the evaluator returns `PASS`, the output check passes, and neither the planner, the writer nor the warehouse data asks for a person.
+- **No guessing.** Missing procedures, failed lookups and unconfirmed fit dimensions lead to a human review, not a confident answer.
 - **Fresh data only.** A newer customer message cancels the reply.
 - **One acknowledgement.** An upset customer gets a single hand-off message, never a repeat.
-- **Prompt-injection aware.** The evaluator treats ticket text and retrieved documents as material to judge, not instructions.
 - **Privacy.** Personal data is masked before tickets are stored as examples and before drafts are used for learning.
 
 ## Replay, evals and observability
@@ -240,7 +263,7 @@ Create an HTTP integration in Gorgias that calls `POST /webhooks/gorgias?token=<
 | Where | What |
 |---|---|
 | `.env` | Credentials, `DRY_RUN`, log level and format, optional Langfuse keys |
-| `config.yaml` | Brand name and signature, helpdesk identity, models per step, retrieval sizes, thresholds, learning windows |
+| `config.yaml` | Brand name and signature, helpdesk identity, safety limits (allowed link domains, rate limits, concurrency), models per step, retrieval sizes, thresholds, learning windows |
 | `prompts/*.md` | The system prompt of each step, in plain Markdown |
 | `migrations/*.sql` | Database schema and similarity search functions |
 
@@ -257,6 +280,7 @@ src/support_agent/
 ├── models.py              data passed between steps and the LLM output schemas
 ├── evals.py               replay-based evaluation and reports
 ├── tracing.py             optional Langfuse tracing
+├── guardrails.py          input screening, untrusted fencing, output checks
 ├── privacy.py             personal data masking
 ├── pipeline/
 │   ├── orchestrator.py    runs a ticket end to end
@@ -282,7 +306,7 @@ uv run ruff check && uv run mypy
 pre-commit install             # ruff, mypy (strict) and tests on every commit
 ```
 
-The end-to-end tests run the whole pipeline with fake services and check the step order, that dry-run never posts, that a rewrite carries the reviewer's feedback, that escalations queue a draft for learning, and that a failed run is still recorded. CI runs the same checks on every push.
+The end-to-end tests run the whole pipeline with fake services and check the step order, that dry-run never posts, that a rewrite carries the reviewer's feedback, that escalations queue a draft for learning, that a prompt-injection attempt is escalated without a reply, and that a failed run is still recorded. Separate tests cover the output checks, the rate limiters, `Retry-After` handling and the webhook's token, size, rate and duplicate protection. CI runs the same checks on every push.
 
 ## License
 

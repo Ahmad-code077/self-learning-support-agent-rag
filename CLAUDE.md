@@ -34,6 +34,8 @@ uv run support-agent eval evals/tickets.csv
 - Every pipeline step runs inside `run.step("name")` and records what it decided in the yielded dict. This feeds logs, `ticket_runs`, replay output and Langfuse spans. Keep step names stable: tests assert the order.
 - A failed lookup is reported to the writer, never guessed. Anything uncertain escalates to a person.
 - Never post to the helpdesk when `dry_run` is true. `test_dry_run_replay_never_posts` guards this.
+- Untrusted text (customer messages, notes, retrieved docs) must go through `guardrails.untrusted()` before it reaches a prompt. New outbound content paths must pass `guardrails.check_reply`.
+- Outbound HTTP goes through `integrations/http.request_json` (retries, `Retry-After`, optional `RateLimiter`).
 - Mask personal data (`privacy.mask_pii`) before storing ticket text or sending it to the lesson checker.
 - Comments only for a non-obvious why or a trap. No narration.
 

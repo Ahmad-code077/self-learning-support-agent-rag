@@ -8,7 +8,7 @@ from typing import Any
 
 import structlog
 
-from support_agent import tracing
+from support_agent import guardrails, tracing
 from support_agent.integrations.http import IntegrationError
 from support_agent.logging import get_logger
 from support_agent.models import (
@@ -119,6 +119,14 @@ async def _run(svc: Services, r: RunResult) -> None:
         r.outcome, r.reason = Outcome.SKIPPED, decision.reason
         return
 
+    with run.step("input_screen") as s:
+        latest_text = ticket.latest_customer_message.text if ticket.latest_customer_message else ""
+        screen = guardrails.screen_input(latest_text)
+        s.update(flagged=screen.flagged, matches=screen.matches, truncated=screen.truncated)
+    if screen.flagged and app.safety.escalate_on_injection:
+        await _escalate(svc, r, ticket, "possible prompt injection: " + ", ".join(screen.matches))
+        return
+
     orders = await _load_orders(svc, r, ticket)
 
     with run.step("intent") as s:
@@ -198,7 +206,23 @@ async def _run(svc: Services, r: RunResult) -> None:
         r.outcome, r.reason = Outcome.ABORTED_NEW_MESSAGE, "customer wrote again during the run"
         return
 
+    with run.step("output_check") as s:
+        tracking_url = pkg.warehouse.tracking_url if pkg.warehouse else None
+        if not tracking_url and pkg.tracking and pkg.tracking.tracking_number:
+            tracking_url = app.brand.tracking_url_template.format(
+                tracking_number=pkg.tracking.tracking_number
+            )
+        check = guardrails.check_reply(
+            draft.message_to_send,
+            allowed_domains=app.safety.allowed_link_domains,
+            customer_email=ticket.customer_email,
+            internal_notes=[n.text for n in ticket.internal_notes],
+            tracking_url=tracking_url,
+        )
+        s.update(ok=check.ok, problems=check.problems)
+
     blockers = _human_blockers(plan, pkg, draft, evaluation)
+    blockers += [f"output check: {p}" for p in check.problems]
     if blockers:
         await _escalate(svc, r, ticket, "; ".join(blockers), draft=draft)
     else:
