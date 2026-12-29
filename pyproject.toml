@@ -1,0 +1,65 @@
+[project]
+name = "self-learning-support-agent-rag"
+version = "0.1.0"
+description = "Self-learning customer support agent: RAG over policies and past tickets, live order and tracking tools, an evaluator, and a learning loop from human replies."
+authors = [{ name = "Ahmad Mamoon" }]
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.170.2",
+    "httpx>=0.29.0",
+    "langfuse>=5.4.0",
+    "openai>=3.76.1",
+    "psycopg[binary,pool]>=3.3.11",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "pyyaml>=6.0.5",
+    "rich>=15.0.0",
+    "structlog>=26.1.0",
+    "tenacity>=9.2.1",
+    "typer>=0.31.0",
+    "uvicorn>=0.58.0",
+]
+
+[project.scripts]
+support-agent = "support_agent.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.5.0",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.8",
+    "types-pyyaml>=6.0.12.20261229",
+]
+
+[tool.uv.build-backend]
+module-name = "support_agent"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "B", "UP", "SIM", "RUF", "ASYNC"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["support_agent"]
+plugins = ["pydantic.mypy"]
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q"
